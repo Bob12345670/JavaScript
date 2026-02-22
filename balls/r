@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Радужные круги — лопаются при клике</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            user-select: none;
+        }
+        body {
+            background: #1a1a2e;
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-family: 'Segoe UI', system-ui, sans-serif;
+        }
+        .canvas-wrapper {
+            background: #0f0f1a;
+            border-radius: 28px;
+            padding: 12px;
+            box-shadow: 0 20px 35px rgba(0, 0, 0, 0.6);
+            position: relative;
+        }
+        canvas {
+            display: block;
+            width: 900px;
+            height: 600px;
+            border-radius: 20px;
+            background: #0b0b15;
+            box-shadow: inset 0 0 50px rgba(0, 0, 0, 0.7);
+            cursor: pointer;
+        }
+        .info {
+            text-align: center;
+            margin-top: 18px;
+            color: #b8b8d0;
+            font-size: 1rem;
+            letter-spacing: 1px;
+            opacity: 0.8;
+        }
+        .info span {
+            color: #ffaa88;
+            font-weight: 600;
+            background: #2a1f2a;
+            padding: 4px 16px;
+            border-radius: 40px;
+            box-shadow: 0 2px 8px #b84a8f30;
+        }
+        .counter {
+            position: absolute;
+            top: 24px;
+            right: 30px;
+            color: #ddd6ff;
+            background: #1e1a2bcc;
+            backdrop-filter: blur(4px);
+            padding: 6px 16px;
+            border-radius: 40px;
+            font-size: 0.95rem;
+            font-weight: 500;
+            border: 1px solid #a088ff40;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+<div>
+    <div class="canvas-wrapper">
+        <canvas id="rainbowCanvas" width="900" height="600"></canvas>
+        <div class="counter" id="circleCounter">⚫ 20 кругов</div>
+    </div>
+    <div class="info">
+        <span>💥 кликни по кругу — лопнет и появится новый 💥</span>
+    </div>
+</div>
+
+<script>
+    (function() {
+        const canvas = document.getElementById('rainbowCanvas');
+        const ctx = canvas.getContext('2d');
+        const counterEl = document.getElementById('circleCounter');
+
+        // ---- константы (как в строгом Java-стиле) ----
+        const TARGET_COUNT = 20;               // всегда должно быть 20 кругов
+        const MIN_RADIUS = 15;
+        const MAX_RADIUS = 45;
+        const SPEED_FACTOR = 1.8;
+        const COLOR_CYCLE_SPEED = 0.015;
+
+        // ---- вспомогательный класс для взрыва (pop-эффект) ----
+        class PopParticle {
+            constructor(x, y, colorHue) {
+                this.x = x;
+                this.y = y;
+                this.hue = colorHue;
+                this.age = 0;               // сколько кадров прожила
+                this.maxAge = 14;             // через 14 кадров исчезнет
+                this.particles = [];
+                // создаём 8 мелких осколков
+                for (let i = 0; i < 8; i++) {
+                    const angle = (i / 8) * Math.PI * 2 + Math.random() * 0.5;
+                    const speed = 2 + Math.random() * 4;
+                    this.particles.push({
+                        vx: Math.cos(angle) * speed,
+                        vy: Math.sin(angle) * speed,
+                        size: 3 + Math.random() * 6,
+                        offsetX: 0,
+                        offsetY: 0
+                    });
+                }
+            }
+
+            // обновление позиций осколков
+            update() {
+                this.age++;
+                for (let p of this.particles) {
+                    p.offsetX += p.vx;
+                    p.offsetY += p.vy;
+                    p.vy += 0.08;          // легкая гравитация
+                    p.size *= 0.96;          // сжимаются
+                }
+            }
+
+            // отрисовка осколков (полупрозрачные, цвет как у лопнувшего круга)
+            draw() {
+                const alpha = Math.max(0, 1 - this.age / this.maxAge) * 0.9;
+                for (let p of this.particles) {
+                    ctx.save();
+                    ctx.translate(this.x + p.offsetX, this.y + p.offsetY);
+                    ctx.fillStyle = `hsla(${this.hue}, 90%, 65%, ${alpha})`;
+                    ctx.shadowColor = `hsl(${this.hue}, 100%, 70%)`;
+                    ctx.shadowBlur = 10;
+                    ctx.beginPath();
+                    ctx.arc(0, 0, p.size, 0, 2 * Math.PI);
+                    ctx.fill();
+                    ctx.restore();
+                }
+            }
+
+            // проверка, умерла ли частица (можно удалить)
+            isDead() {
+                return this.age >= this.maxAge;
+            }
+        }
+
+        // ---- класс круга (теперь с возможностью пометить как "лопнувший") ----
+        class Circle {
+            constructor(id, optionalX, optionalY, avoidRadius = true) {
+                this.id = id;
+                this.radius = Math.floor(Math.random() * (MAX_RADIUS - MIN_RADIUS + 1)) + MIN_RADIUS;
+                
+                // если переданы координаты (для респавна), используем их, иначе случайные
+                if (optionalX !== undefined && optionalY !== undefined) {
+                    this.x = optionalX;
+                    this.y = optionalY;
+                } else {
+                    // стандартная случайная позиция с отступом от границ
+                    const margin = MAX_RADIUS + 15;
+                    this.x = Math.random() * (canvas.width - 2 * margin) + margin;
+                    this.y = Math.random() * (canvas.height - 2 * margin) + margin;
+                }
+
+                // скорость (направление)
+                const angle = Math.random() * 2 * Math.PI;
+                const baseSpeed = (Math.random() * 1.2 + 0.7) * SPEED_FACTOR;
+                this.vx = Math.cos(angle) * baseSpeed;
+                this.vy = Math.sin(angle) * baseSpeed;
+
+                // для перелива
+                this.hueShift = Math.random() * 360;
+                
+                // флаг, что круг временно неактивен (уничтожен) — мы будем удалять и создавать новый, так что не нужен.
+                // но добавим поле для отслеживания "лопнул ли по клику", чтобы не реагировать на повторный клик в том же кадре
+                this.pendingDestroy = false;   // не используется, оставим на будущее
+            }
+
+            // проверка попадания точки (x, y) в круг
+            containsPoint(px, py) {
+                const dx = px - this.x;
+                const dy = py - this.y;
+                return (dx * dx + dy * dy) <= this.radius * this.radius;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+
+                // лево-право
+                if (this.x - this.radius < 0) {
+                    this.x = this.radius;
+                    this.vx = -this.vx;
+                } else if (this.x + this.radius > canvas.width) {
+                    this.x = canvas.width - this.radius;
+                    this.vx = -this.vx;
+                }
+
+                // верх-низ
+                if (this.y - this.radius < 0) {
+                    this.y = this.radius;
+                    this.vy = -this.vy;
+                } else if (this.y + this.radius > canvas.height) {
+                    this.y = canvas.height - this.radius;
+                    this.vy = -this.vy;
+                }
+            }
+
+            draw(globalTime) {
+                const hue = (globalTime * COLOR_CYCLE_SPEED * 360 + this.hueShift) % 360;
+                ctx.fillStyle = `hsl(${hue}, 85%, 65%)`;
+                ctx.strokeStyle = `hsl(${hue}, 90%, 45%)`;
+                ctx.lineWidth = 1.5;
+
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, 2 * Math.PI);
+                ctx.fill();
+                ctx.stroke();
+
+                // внутренний блик
+                ctx.save();
+                ctx.shadowColor = `hsl(${hue}, 100%, 80%)`;
+                ctx.shadowBlur = 12;
+                ctx.beginPath();
+                ctx.arc(this.x - 2, this.y - 2, this.radius * 0.3, 0, 2 * Math.PI);
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+                ctx.fill();
+                ctx.restore();
+
+                // внешнее свечение (легкое)
+                ctx.shadowColor = `hsl(${hue}, 80%, 70%)`;
+                ctx.shadowBlur = 18;
+            }
+        }
+
+        // ---- Главное приложение ----
+        class RainbowApp {
+            constructor() {
+                this.circles = [];
+                this.pops = [];            // активные визуальные эффекты "лопания"
+                this.time = 0;
+                this.animationFrame = null;
+                this.handleCanvasClick = this.handleCanvasClick.bind(this);
+            }
+
+            init() {
+                // создаём ровно TARGET_COUNT кругов
+                for (let i = 0; i < TARGET_COUNT; i++) {
+                    this.circles.push(new Circle(i));
+                }
+                canvas.addEventListener('click', this.handleCanvasClick);
+                this.updateCounter();
+            }
+
+            // обработка клика — поиск круга, в который попали
+            handleCanvasClick(e) {
+                const rect = canvas.getBoundingClientRect();
+                const scaleX = canvas.width / rect.width;
+                const scaleY = canvas.height / rect.height;
+
+                // координаты мыши относительно canvas (пиксели canvas)
+                const mouseX = (e.clientX - rect.left) * scaleX;
+                const mouseY = (e.clientY - rect.top) * scaleY;
+
+                // ищем круг (проходим с конца, чтобы верхний по z-index (последний в массиве) имел приоритет)
+                for (let i = this.circles.length - 1; i >= 0; i--) {
+                    const circle = this.circles[i];
+                    if (circle.containsPoint(mouseX, mouseY)) {
+                        this.popCircle(i, circle, mouseX, mouseY);
+                        break; // лопнул только один круг (самый верхний)
+                    }
+                }
+            }
+
+            // уничтожить круг по индексу, создать эффект и респавн
+            popCircle(index, circle, clickX, clickY) {
+                // запоминаем цвет круга (оттенок) для эффекта взрыва
+                const hue = (this.time * COLOR_CYCLE_SPEED * 360 + circle.hueShift) % 360;
+                
+                // создаём эффект лопания в точке клика (или в центре круга — лучше в центре)
+                this.pops.push(new PopParticle(circle.x, circle.y, hue));
+
+                // удаляем круг из массива
+                this.circles.splice(index, 1);
+
+                // создаём НОВЫЙ круг (с сохранением количества)
+                // можно создать со случайными координатами, но предпочтительно с некоторым отступом от краев
+                let newCircle;
+                let attempts = 0;
+                const maxAttempts = 500;
+                let placed = false;
+
+                while (!placed && attempts < maxAttempts) {
+                    const margin = MAX_RADIUS + 10;
+                    const testX = Math.random() * (canvas.width - 2 * margin) + margin;
+                    const testY = Math.random() * (canvas.height - 2 * margin) + margin;
+                    
+                    // проверяем, не пересекается ли новый круг с существующими (чтобы избежать наложений)
+                    let overlapping = false;
+                    for (let c of this.circles) {
+                        const dx = c.x - testX;
+                        const dy = c.y - testY;
+                        const minDist = c.radius + MAX_RADIUS + 5; // небольшой зазор
+                        if (dx * dx + dy * dy < minDist * minDist) {
+                            overlapping = true;
+                            break;
+                        }
+                    }
+                    if (!overlapping) {
+                        newCircle = new Circle(Date.now() + attempts, testX, testY);
+                        placed = true;
+                    }
+                    attempts++;
+                }
+                
+                // если за отведенные попытки не нашли место — создаём всё равно, пусть даже пересекается (редко)
+                if (!placed) {
+                    newCircle = new Circle(Date.now());
+                }
+
+                this.circles.push(newCircle);
+                this.updateCounter(); // обновляем счётчик (хотя всегда 20)
+            }
+
+            // обновление счётчика кругов на экране
+            updateCounter() {
+                counterEl.innerText = `⚫ ${this.circles.length} кругов`;
+            }
+
+            clearCanvas() {
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = '#0c0c18';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                // звезды
+                ctx.fillStyle = 'rgba(160, 140, 255, 0.15)';
+                for (let s = 0; s < 35; s++) {
+                    ctx.beginPath();
+                    ctx.arc(Math.random() * canvas.width, Math.random() * canvas.height, 1.2, 0, 2 * Math.PI);
+                    ctx.fill();
+                }
+            }
+
+            updateAll() {
+                // обновляем круги
+                for (let circle of this.circles) {
+                    circle.update();
+                }
+                // обновляем эффекты лопания (и удаляем старые)
+                for (let i = this.pops.length - 1; i >= 0; i--) {
+                    this.pops[i].update();
+                    if (this.pops[i].isDead()) {
+                        this.pops.splice(i, 1);
+                    }
+                }
+            }
+
+            drawAll() {
+                // отрисовываем круги
+                for (let circle of this.circles) {
+                    circle.draw(this.time);
+                }
+                // отрисовываем эффекты поверх (чтобы искры были над кругами)
+                for (let pop of this.pops) {
+                    pop.draw();
+                }
+            }
+
+            animate = () => {
+                this.time++;
+
+                this.updateAll();
+                this.clearCanvas();
+                this.drawAll();
+
+                this.animationFrame = requestAnimationFrame(this.animate);
+            };
+
+            start() {
+                if (this.animationFrame) cancelAnimationFrame(this.animationFrame);
+                this.animate();
+            }
+
+            stop() {
+                if (this.animationFrame) {
+                    cancelAnimationFrame(this.animationFrame);
+                    this.animationFrame = null;
+                }
+            }
+
+            // освобождение ресурсов (удаляем обработчик)
+            destroy() {
+                canvas.removeEventListener('click', this.handleCanvasClick);
+                this.stop();
+            }
+        }
+
+        // ---- запуск приложения ----
+        const app = new RainbowApp();
+        app.init();
+        app.start();
+
+        // (необязательно) при выгрузке страницы можно почистить, но браузер сделает это сам
+        window.addEventListener('beforeunload', () => {
+            app.destroy();
+        });
+
+    })();
+</script>
+</body>
+</html>
